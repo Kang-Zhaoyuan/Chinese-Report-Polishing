@@ -2,6 +2,8 @@
 
 # Chinese-Report-Polishing
 
+![Report review architecture](assets/architecture.en.png)
+
 Draft and revise Chinese lab reports in science and engineering through six review stages: overall structure, redundant information, paragraph logic, syntax and wording, paragraph organization, and redundancy between prose and figures or tables. Word formatting is optional and disabled by default.
 
 ## Usage

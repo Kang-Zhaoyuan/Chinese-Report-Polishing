@@ -2,6 +2,8 @@
 
 # Chinese-Report-Polishing
 
+![报告审改架构](assets/architecture.png)
+
 撰写或审改中文理工科实验报告，依次审核宏观结构、信息冗余、段落逻辑、句法词法、自然段结构和图文重复。Word 排版可选，默认不启用。
 
 ## 使用
