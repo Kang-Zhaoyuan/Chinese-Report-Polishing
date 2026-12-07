@@ -112,7 +112,7 @@ def scan_visuals(path, assets_dir=None, skip_first_page=False):
 
 
 def print_visuals_report(result, src_name):
-    print(f'=== [工序五：图文重复审核] 材料清单: {src_name} ===')
+    print(f'=== [工序六：图文重复审核] 材料清单: {src_name} ===')
     print('审核者须查看实际图片，并比较相邻正文与表格。清单本身不代表审核通过。')
     for loc, category, hit, context in result['pattern_hits']:
         print(f'图文措辞线索 [{loc}] {category}: {hit}\n  {context}')

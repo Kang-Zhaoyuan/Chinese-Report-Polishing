@@ -146,7 +146,7 @@ def scan_redundancy(items, include_visuals=False):
         for cat_name, pat in REDUNDANCY_PATTERNS:
             if not include_visuals and cat_name.startswith(('第 7 类', '第 8 类')):
                 continue
-            # 新增展示引导线索跳过 Markdown 行内代码；原有扫描行为保持不变。
+            # 展示引导线索跳过 Markdown 行内代码。
             scan_text = (re.sub(r'(?P<ticks>`+).*?(?P=ticks)',
                                 lambda m: ' ' * len(m.group(0)), text)
                          if cat_name == CODE_PRESENTATION_CATEGORY else text)

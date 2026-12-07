@@ -1,28 +1,13 @@
 # Word 实验报告排版规范（可选插件）
 
-本文档定义中文理工科实验报告在 Microsoft Word（`.docx` / `.doc`）环境下的排版工程准则。
-本模块作为独立可选插件存在，**默认不启用**。仅当用户显式要求排版或明确确认后方可激活。
+用户确认启用后，在六道审核工序完成、内容定稿时执行。
 
----
-
-## 一、 启用排版
-
-1. **后置收尾原则**：
-   排版工作严格定位为文稿最终交付前的**收尾渲染工序**。必须在全部五道审核工序均已通过、全文内容最终定稿后，方可启动排版模块将文本注入 Word 模板并应用本规范。
-2. **显式询问原则**：
-   在接收到实验报告撰写或润色任务时，若用户未明确提出排版需求，主线程必须用自然语言显式询问：
-   > *“文稿语言审改已准备就绪。请问本次是否需要启用【Word 排版模块】（负责 8523 dxa 居中基准、空行控制、代码框流式跨页、注释垂直对齐、大章节分页、西文字体选用及 OMML 原生公式处理）？若不需要，将默认仅对文稿进行语言与逻辑审查。”*
-3. **保守默认**：
-   若用户未作明确指定、未明确确认或回复不需要，**默认坚决不启用排版模块**，全流程保持原有的纯文本/Markdown 语言审改。
-
----
-
-## 二、 核心工程参数速查
+## 排版参数
 
 | 参数项 | 标准数值 / XML 属性 | 约束说明 |
 | :--- | :--- | :--- |
 | **页面边距** | 左边距 $1418\text{ dxa}$（$25.0\text{ mm}$），右边距 $1361\text{ dxa}$（$24.0\text{ mm}$） | 正文版心宽度为 $9127\text{ dxa}$（$161.0\text{ mm}$） |
-| **容器基准宽度** | 定死为 $8523\text{ dxa}$（$150.3\text{ mm} \approx 426.15\text{ pt}$） | 数据表与 1×1 代码框统一采用该宽度，左右各留 $302\text{ dxa}$ 呼吸留白 |
+| **容器基准宽度** | 设为 $8523\text{ dxa}$（$150.3\text{ mm} \approx 426.15\text{ pt}$） | 数据表与 1×1 代码框统一采用该宽度，左右各留 $302\text{ dxa}$ 留白 |
 | **容器水平对齐** | `<w:jc w:val="center"/>`（水平居中） | 数据表与代码框均必须显式居中 |
 | **大章节分页** | 核心一级大标题设置 `<w:pageBreakBefore/>` | 正则匹配 `^[一二三四五六七八九十]+、`，强制另起新页 |
 | **代码单行容量** | Consolas 11pt 下安全容量为 $68$ 字符 | 长度 $\le 68$ 字符的代码行严禁非必要折行 |
@@ -35,18 +20,10 @@
 
 ---
 
-## 三、 模块化细则子手册索引
+## 细则与示例
 
-本排版规范已拆分为以下专项子手册，供各环节精准查阅：
-
-1. **[references/typesetting_spacing_geometry.md](typesetting_spacing_geometry.md)**（《版面几何与空行规范》）：
-   - 详细规定页面左右边距、容器 $8523\text{ dxa}$ 居中基准、一级大标题分页控制及空行三态法则。
-2. **[references/typesetting_code_blocks.md](typesetting_code_blocks.md)**（《代码排版与注释规范》）：
-   - 详细规定代码框跨页流式切分（严禁整行 cantSplit）、68 字符单行容量限制、超长逻辑单行代码跨行内在缩进（挂起缩进对齐括号）、行尾注释垂直列对齐及独立长注释顶格分工。
-3. **[references/typesetting_fonts_math.md](typesetting_fonts_math.md)**（《字符字体与公式规范》）：
-   - 详细规定中文字体、代码字体与散文/缩写英文字体的精确映射，以及 Word 原生矢量数学公式（OMML）生成准则。
-4. **[references/typesetting_self_referential_case.md](typesetting_self_referential_case.md)**（《经典基准案例：排版参考样例》）：
-   - **核心基准参考**：短小精干的全要素自指范文，每一句话与代码均自指说明自身排版规则，并配有一页式实际渲染效果图。
-5. **配套工程脚本**：
-   - [scripts/word_layout_engine.py](../scripts/word_layout_engine.py)：Word 紧凑排版渲染引擎（支持尺寸收窄、注释自适应对齐、跨行挂起缩进与格式导出）。
-   - [scripts/check_layout.py](../scripts/check_layout.py)：Word 报告机械静态排版合规检查器。
+- [版面几何与空行](typesetting_spacing_geometry.md)：边距、容器尺寸、分页及空行。
+- [代码与注释](typesetting_code_blocks.md)：跨页、折行、缩进及注释对齐。
+- [字体与公式](typesetting_fonts_math.md)：字体映射及 OMML。
+- [排版样例](typesetting_self_referential_case.md)：版面预览与代码样例。
+- [排版引擎](../scripts/word_layout_engine.py)及[排版检查](../scripts/check_layout.py)。

@@ -23,7 +23,9 @@ if sys.platform == 'win32' and hasattr(sys.stdout, 'reconfigure'):
    python scripts/check_prose.py report.docx --stage logic
 4. 生成【工序四：句法词法审核者】专属线索：
    python scripts/check_prose.py report.docx --stage syntax
-5. 一次性输出全量五道工序扫描报告（默认）：
+5. 提取自然段结构审核材料（由审核者判断，不自动判定）：
+   python scripts/check_prose.py report.docx --extract .polish_workspace/draft_view.md --stage paragraphs
+6. 输出全部扫描线索及人工审核提示（默认）：
    python scripts/check_prose.py report.docx --stage all
 """
 
@@ -44,9 +46,9 @@ def main():
     parser.add_argument("path", help="待扫描文稿路径 (.docx / .md / .txt)")
     parser.add_argument(
         "--stage",
-        choices=['structure', 'redundancy', 'logic', 'syntax', 'visuals', 'all'],
+        choices=['structure', 'redundancy', 'logic', 'syntax', 'paragraphs', 'visuals', 'all'],
         default='all',
-        help="指定当前激活的审核者分身工序（默认 all 输出全部五道工序报告）"
+        help="指定审核工序；paragraphs 仅提取材料，all 输出扫描线索及审核提示"
     )
     parser.add_argument('--max-clause-len', type=int, default=15,
                         help='分句长度硬上限（阅读单位，默认15）')
@@ -81,7 +83,7 @@ def main():
     if args.extract_out:
         write_extracted_view(items, args.extract_out, src_name)
 
-    stages = ['structure', 'redundancy', 'logic', 'syntax', 'visuals'] if args.stage == 'all' else [args.stage]
+    stages = ['structure', 'redundancy', 'logic', 'syntax', 'paragraphs', 'visuals'] if args.stage == 'all' else [args.stage]
     length_failed = False
     materials_pending = False
 
@@ -112,6 +114,10 @@ def main():
                 for change in changes:
                     print(f"  - {change['location']}: {change['after']}")
                 length_failed = length_failed or bool(changes)
+        elif st == 'paragraphs':
+            print(f'=== [工序五：自然段结构审核] 材料: {src_name} ===')
+            print('结合最新全文与 paragraph_map.md，按 taxonomy_stage5_paragraphs.md 人工审核。')
+            print('此命令仅准备材料，不判定审核通过。')
         elif st == 'visuals':
             result = scan_visuals(args.path, args.visual_assets, skip_first_page=not args.include_cover)
             print_visuals_report(result, src_name)
