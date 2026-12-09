@@ -43,7 +43,7 @@ def split_clauses(text):
 
 def reading_length(text):
     """汉字各计1；普通英文/数字各计1；代码、路径、空白标点不计。"""
-    text = re.sub(r'`+[^`\n]+`+', '', text)
+    text = re.sub(r'`+([^`\n]+)`+', r'\1', text)
     rest, atoms = _protected(text)
     rest = re.sub(r'\ue000\d+\ue001', '', rest)
     code_markers = re.compile(r'[/\\_.\[\]()]|->|::')

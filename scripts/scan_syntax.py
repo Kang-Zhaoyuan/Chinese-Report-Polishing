@@ -23,7 +23,7 @@ if sys.platform == 'win32' and hasattr(sys.stdout, 'reconfigure'):
         pass
 import os
 from doc_parser import load_document_items, iter_clean_items, is_heading_item
-from prose_metrics import reading_length, split_clauses
+from prose_metrics import reading_length, split_clauses, split_sentences
 
 AI_OVERFIT_WORDS = [
     # 软件工程与智能体行话迁移词
@@ -41,6 +41,8 @@ AI_OVERFIT_WORDS = [
     '机理', '机制', '本质', '范式', '跃迁', '天花板', '底座', '演进',
     '物理', '动态', '显式', '隐式', '核心', '关键', '典型', '代表性',
     '细粒度', '多维',
+    '契约', '缩容', '扩容', '原地', '窃取', '语料', '句柄',
+    '顺利完成', '圆满完成', '无缝', '极致', '全方位', '推高', '拉低',
 ]  # 注：所有“{形容词}性”抽象套话由独立单字扫描函数全面覆盖
 
 SYNTAX_PATTERNS = [
@@ -84,6 +86,22 @@ SYNTAX_PATTERNS = [
         r'最大包络(?:电压|幅值)(?:减去|与)最小包络(?:电压|幅值)|'
         r'(?:本振频率|载波频率)(?:减去|加上|与)(?:信号频率|本振频率)(?:之差|之和)|'
         r'(?:将|把)(?:零|一|二|三|四|五|六|七|八|九|十)(?:填入|写入|赋给|设为)'
+    ),
+    (
+        '第 12 类：非人主体搭配人类职责动词',
+        r'承担[^，。；]{0,12}(?:任务|职责|角色)|负责[^，。；]{0,12}(?:工作|任务|职责)|肩负'
+    ),
+    (
+        '第 12 类：介词短语悬垂导致缺主语（“在……时/中/后，由……”）',
+        r'(?:^|[。；！？]\s*)在[^，。；]{1,20}(?:时|中|后)[，,]\s*由'
+    ),
+    (
+        '第 11 类：不及物动词误带宾语（“递增/递减”误作及物动词）',
+        r'(?:递减|递增)[^，。；\s]{1,12}(?:的|计数|值|量|指针|序号|[A-Za-z_][A-Za-z0-9_]*)|(?:递减|递增)被[^，。；]{1,10}'
+    ),
+    (
+        '第 12 类：指代模糊的句首承接词（“在此之后/基于此”）',
+        r'(?:^|[，。；]\s*)(?:在此之后|基于此)'
     ),
 ]
 
@@ -155,12 +173,98 @@ def measure_clause_length(clause):
     return reading_length(clause)
 
 
+_SUBJECT_CLAUSE_RE = re.compile(
+    r'^(函数|程序)(?![的知名体指针参数返回值调用地址入口实现定义声明原型内部末尾结束代码边界中内里上下前后时处间外，。；、：）)\s])'
+)
+_FORMULA_CONNECTORS = (
+    '解决方法是', '针对这一问题', '解决这一问题', '解决该问题',
+    '具体做法是', '改进方法是', '优化方法是',
+)
+
+
+def _find_adjacent_subject_repeats(text):
+    """检测同一句内或相邻两句间连续以泛化名词“函数/程序”作主语的情况。"""
+    cleaned = re.sub(r'`+[^`\n]+`+', '\ue002', text)
+    sentences = split_sentences(cleaned)
+    sent_subjects = []
+    for sent in sentences:
+        subjs = []
+        for clause in re.split(r'[，,；;：:]', sent):
+            c = clause.strip()
+            m = _SUBJECT_CLAUSE_RE.match(c)
+            if m:
+                subjs.append(m.group(1))
+        sent_subjects.append(subjs)
+
+    hits = []
+    seen_subj = set()
+    for idx, subjs in enumerate(sent_subjects):
+        for subj in ('函数', '程序'):
+            if subj in seen_subj:
+                continue
+            if subjs.count(subj) >= 2:
+                hits.append((subj, sentences[idx]))
+                seen_subj.add(subj)
+            elif idx + 1 < len(sent_subjects) and subj in subjs and subj in sent_subjects[idx + 1]:
+                hits.append((subj, f"{sentences[idx]}。{sentences[idx + 1]}"))
+                seen_subj.add(subj)
+    return hits
+
+
+def _find_templated_openers(section_paras):
+    """检测同一小节内连续 >= 3 个正文段落共享 4 字以上开头或重复套语连接词。"""
+    hits = []
+    covered_ranges = set()
+    n = len(section_paras)
+    i = 0
+    while i < n:
+        p_text = section_paras[i][1].strip()
+        prefix = p_text[:4]
+        if len(prefix) < 4:
+            i += 1
+            continue
+        j = i + 1
+        while j < n and section_paras[j][1].strip()[:4] == prefix:
+            j += 1
+        if j - i >= 3:
+            texts = [section_paras[k][1].strip() for k in range(i, j)]
+            common_len = 4
+            min_len = min(len(t) for t in texts)
+            while common_len < min_len and len({t[common_len] for t in texts}) == 1:
+                common_len += 1
+            common = texts[0][:common_len]
+            loc_range = (section_paras[i][0], section_paras[j - 1][0])
+            covered_ranges.add(loc_range)
+            hits.append((loc_range[0], loc_range[1], f"连续 {j - i} 段以“{common}”开头", texts[0]))
+        i = j
+
+    for conn in _FORMULA_CONNECTORS:
+        i = 0
+        while i < n:
+            if conn not in section_paras[i][1]:
+                i += 1
+                continue
+            j = i + 1
+            while j < n and conn in section_paras[j][1]:
+                j += 1
+            if j - i >= 3:
+                loc_range = (section_paras[i][0], section_paras[j - 1][0])
+                if loc_range not in covered_ranges:
+                    hits.append((loc_range[0], loc_range[1], f"连续 {j - i} 段重复“{conn}”", section_paras[i][1].strip()))
+            i = j
+
+    return hits
+
+
 def scan_syntax(items, max_clause_len=15, repeat_threshold=3, min_collapsed_len=220):
     long_clauses = []
     repeat_issues = []
     word_and_syntax_hits = []
     xing_hits = []
     collapsed_paras = []
+    adjacent_subject_repeats = []
+    templated_openers = []
+    section_paras = []
 
     for loc_id, text, kind in iter_clean_items(items):
         is_heading = is_heading_item(text, kind)
@@ -183,7 +287,16 @@ def scan_syntax(items, max_clause_len=15, repeat_threshold=3, min_collapsed_len=
                 word_and_syntax_hits.append((loc_id, cat_name, f"命中片段: “{m.group(0).strip()}”", text))
 
         if is_heading:
+            if section_paras:
+                templated_openers.extend(_find_templated_openers(section_paras))
+                section_paras = []
             continue
+
+        if kind == 'p' and len(text.strip()) >= 8:
+            section_paras.append((loc_id, text))
+
+        for subj, snippet in _find_adjacent_subject_repeats(text):
+            adjacent_subject_repeats.append((loc_id, subj, snippet))
 
         # 1. 第 13 类：超长单句检查
         clauses = split_clauses(text)
@@ -218,6 +331,9 @@ def scan_syntax(items, max_clause_len=15, repeat_threshold=3, min_collapsed_len=
             if has_branches:
                 collapsed_paras.append((loc_id, len(text), text))
 
+    if section_paras:
+        templated_openers.extend(_find_templated_openers(section_paras))
+
     return {
         'max_clause_len': max_clause_len,
         'repeat_threshold': repeat_threshold,
@@ -226,6 +342,8 @@ def scan_syntax(items, max_clause_len=15, repeat_threshold=3, min_collapsed_len=
         'word_and_syntax_hits': word_and_syntax_hits,
         'xing_hits': xing_hits,
         'collapsed_paras': collapsed_paras,
+        'adjacent_subject_repeats': adjacent_subject_repeats,
+        'templated_openers': templated_openers,
     }
 
 
@@ -267,6 +385,22 @@ def print_syntax_report(res, src_name):
         preview = p_text if len(p_text) <= 85 else p_text[:82] + '...'
         print(f"  - 位置 {loc_id} (字数 {p_len}): {preview}")
     if not res['collapsed_paras']:
+        print("  - 无")
+
+    adj_repeats = res.get('adjacent_subject_repeats', [])
+    print(f"\n[6. 第 12 类线索：相邻分句/邻句重复泛化主语（“函数/程序”）] ({len(adj_repeats)} 处)")
+    for loc_id, subj, snippet in adj_repeats:
+        preview = snippet if len(snippet) <= 85 else snippet[:82] + '...'
+        print(f"  - 位置 {loc_id} [主语“{subj}”连续复现]: {preview}")
+    if not adj_repeats:
+        print("  - 无")
+
+    openers = res.get('templated_openers', [])
+    print(f"\n[7. 第 11 类线索：同节连续段落模板化起首或套语复现] ({len(openers)} 处)")
+    for start_loc, end_loc, desc, preview_text in openers:
+        preview = preview_text if len(preview_text) <= 65 else preview_text[:62] + '...'
+        print(f"  - 位置 {start_loc}~{end_loc} [{desc}]: {preview}")
+    if not openers:
         print("  - 无")
 
 

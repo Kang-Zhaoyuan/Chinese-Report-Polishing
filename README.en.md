@@ -16,7 +16,7 @@ Prepare the lab instructions, source code or patch, run data, and an existing dr
 
 > Use the chinese-report-polishing skill for my lab report. Instructions: …; code or patch: …; run data: …; draft: …. If no draft is available, write one from scratch.
 
-Specify whether you need Word formatting.
+Specify whether you need Word formatting. For follow-up revisions, add comments or tracked changes directly in the `.docx` and send it back.
 
 ## Files
 
@@ -26,4 +26,4 @@ Specify whether you need Word formatting.
 - [Review taxonomy](references/error_taxonomy.md) and [agent task templates](references/reviewer_prompt.md).
 - [Classic examples](references/classic_critiques.md) and [examples with local context](references/contextual_critiques.md).
 - [Word formatting guidelines](references/rules_word_typesetting.md).
-- [Text extraction and scanning](scripts/check_prose.py), [Word layout engine](scripts/word_layout_engine.py), and [layout checks](scripts/check_layout.py).
+- [Text extraction and scanning](scripts/check_prose.py), [Comment extraction](scripts/extract_comments.py), [Word layout engine](scripts/word_layout_engine.py), and [layout checks](scripts/check_layout.py).

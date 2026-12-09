@@ -16,14 +16,14 @@
 
 > 请使用 chinese-report-polishing 技能处理实验报告。指导书是……，代码在……，数据在……，文稿是……。没有初稿时请从零撰写。
 
-需要 Word 排版时一并说明。
+需要 Word 排版时一并说明。后续如需继续修改，可直接在 `.docx` 中添加批注或开启修订后再发回。
 
 ## 文件
 
 - [SKILL.md](SKILL.md)：启动步骤及六道工序。
 - [角色及文件协议](references/architecture.md)：角色分工、任务覆盖表、批注和争议处理。
 - [写作规范](references/writer_guide.md)及[统一段落表](references/paragraph_review.md)。
-- [审核分类](references/error_taxonomy.md)及[派发模板](references/reviewer_prompt.md)。
+- [语言错误分类](references/error_taxonomy.md)及[子线程派发模板](references/reviewer_prompt.md)。
 - [经典案例](references/classic_critiques.md)及[局部上下文案例](references/contextual_critiques.md)。
 - [Word 排版规范](references/rules_word_typesetting.md)。
-- [正文提取与扫描](scripts/check_prose.py)、[Word 排版引擎](scripts/word_layout_engine.py)及[排版检查](scripts/check_layout.py)。
+- [正文扫描脚本](scripts/check_prose.py)、[批注提取脚本](scripts/extract_comments.py)、[Word 排版引擎](scripts/word_layout_engine.py)及[排版检查脚本](scripts/check_layout.py)。

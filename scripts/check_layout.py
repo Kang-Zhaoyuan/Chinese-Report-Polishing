@@ -154,6 +154,23 @@ def check_word_layout(docx_path: str):
                         f"[Table {t_idx} Code] 包含 {len(trailing_comment_cols)} 处行尾注释 '//' 未列对齐（列偏移跨度 {min(trailing_comment_cols)} ~ {max(trailing_comment_cols)}），应按 Beautifier 风格垂直对齐在同一列。"
                     )
 
+            non_empty_lines = [ln for ln in lines if ln.strip()]
+            if len(non_empty_lines) > 50:
+                code_joined = "\n".join(non_empty_lines)
+                py_defs = re.findall(r'^\s*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(', code_joined, re.MULTILINE)
+                c_defs = re.findall(
+                    r'^\s*(?:(?:static|inline|extern|virtual|const)\s+)*'
+                    r'(?:void|int|uint\d*_t|uint|char|long|short|float|double|bool|size_t|ssize_t|struct\s+\w+\s*\*?|\w+_t)'
+                    r'(?:\s*\*|\s+)\s*[A-Za-z_]\w*\s*\([^;]*?(?:\)\s*(?:\{|$)|$)',
+                    code_joined,
+                    re.MULTILINE,
+                )
+                func_count = len(py_defs) + len(c_defs)
+                if func_count >= 2:
+                    warnings.append(
+                        f"[Table {t_idx} Code] 1x1 代码框包含 {len(non_empty_lines)} 个非空行且含 {func_count} 个函数定义，建议按职责拆分为多个独立代码框。"
+                    )
+
             # 检查前一个元素（上不空行）
             if idx > 0:
                 prev_el = body_elements[idx - 1]
@@ -221,6 +238,59 @@ def check_word_layout(docx_path: str):
                             
     for p_idx, bad_acronym, text in consolas_misused[:5]:
         issues.append(f"[Paragraph {p_idx}] 通用缩写 '{bad_acronym}' 被设置为了 Consolas 等宽字体，应使用 Times New Roman。")
+
+    # ---------------- 4. 检查正文未渲染的原始 LaTeX 数学表达式 ----------------
+    raw_display_latex_re = re.compile(r'\$\$[^$]+\$\$')
+    raw_inline_latex_re = re.compile(r'\$[^$\n]*(\\[A-Za-z]+|[=+\-*/^_])[^$\n]*\$')
+    for p_idx, p in enumerate(doc.paragraphs):
+        p_text = p.text
+        if not p_text or '$' not in p_text:
+            continue
+        m = raw_display_latex_re.search(p_text) or raw_inline_latex_re.search(p_text)
+        if m:
+            issues.append(
+                f"[Paragraph {p_idx}] 检测到未渲染的原始 LaTeX 数学表达式 '{m.group(0)}'，应转换为 Word 原生 OMML 公式。"
+            )
+
+    # ---------------- 5. 检查正文小写英文单词混用 Consolas 与 Times New Roman ----------------
+    word_fonts = {}
+    token_re = re.compile(r'(?<![A-Za-z0-9_./(>:-])[A-Za-z]{3,}(?![A-Za-z0-9_./(<:-])')
+    heading_re = re.compile(r'^(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）|\d+\.\d+(?:\.\d+)?\s+)')
+    caption_re = re.compile(r'^(?:图|表)\s*\d+')
+    for p_idx, p in enumerate(doc.paragraphs):
+        p_stripped = p.text.strip()
+        style_name = (p.style.name or "") if p.style else ""
+        if style_name.startswith("Heading") or heading_re.match(p_stripped) or caption_re.match(p_stripped):
+            continue
+        for run in p.runs:
+            if not run.text:
+                continue
+            rFonts = run._element.find(".//" + qn("w:rFonts"))
+            ascii_font = rFonts.attrib.get(qn("w:ascii"), "") if rFonts is not None else ""
+            if not ascii_font and run.font.name:
+                ascii_font = run.font.name
+            font_lower = ascii_font.lower()
+            if font_lower == "consolas":
+                font_bucket = "Consolas"
+            elif "times new roman" in font_lower:
+                font_bucket = "Times New Roman"
+            else:
+                continue
+            for m in token_re.finditer(run.text):
+                word = m.group(0)
+                if word.isupper() or not word.islower():
+                    continue
+                word_fonts.setdefault(word, {"Consolas": set(), "Times New Roman": set()})
+                word_fonts[word][font_bucket].add(p_idx)
+
+    for word in sorted(word_fonts):
+        buckets = word_fonts[word]
+        if buckets["Consolas"] and buckets["Times New Roman"]:
+            c_locs = sorted(buckets["Consolas"])
+            t_locs = sorted(buckets["Times New Roman"])
+            warnings.append(
+                f"[Mixed Font] 英文单词 '{word}' 在正文中混用了 Consolas (段落 {c_locs}) 与 Times New Roman (段落 {t_locs})，建议统一字体。"
+            )
 
     print(f"统计：扫描表格 {table_count} 个（1x1 代码框 {code_box_count} 个，数据表 {data_table_count} 个）。")
     

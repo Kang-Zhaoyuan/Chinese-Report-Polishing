@@ -19,9 +19,12 @@ from copy import deepcopy
 import os
 from pathlib import Path
 import re
+import tempfile
 import textwrap
+import zipfile
+from lxml import etree
 from docx import Document
-from docx.shared import Pt
+from docx.shared import Pt, RGBColor
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn, nsdecls
 from docx.text.paragraph import Paragraph
@@ -241,13 +244,21 @@ def align_code_comments(raw_lines, max_chars: int = CODE_MAX_CHARS, base_col: in
     return formatted_lines
 
 
-def make_code_box(doc: Document, table_template_elem, code_text: str, allow_split: bool = True, width_dxa: int = BOX_BENCHMARK_WIDTH_DXA):
+def make_code_box(
+    doc: Document,
+    table_template_elem,
+    code_text: str,
+    allow_split: bool = True,
+    width_dxa: int = BOX_BENCHMARK_WIDTH_DXA,
+    comment_color: str = "595959",
+):
     """
     构建符合 8523 dxa 基准、带外边框与流式跨页原则的 1x1 代码框：
     - 总宽度定死为 width_dxa (默认 8523 dxa)，水平居中
     - 包含单实线浅灰外边框 (tblBorders) 与标准内边距
     - 绝不设置 cantSplit，允许跨页平滑断开
-    - 仅首 1~2 行与上一段落建立软连接，其余行允许自然跨页
+    - 单元格内所有段落均不设置 keepNext，由外侧引导段负责与框首绑定
+    - 独立 // 整行注释自动应用 comment_color
     - 单行容量严格遵循 68 字符法则，严禁非必要过早折行
     - VS Code Beautifier 风格行尾注释垂直列对齐
     """
@@ -317,7 +328,6 @@ def make_code_box(doc: Document, table_template_elem, code_text: str, allow_spli
     # 执行 VS Code Beautifier 风格注释对齐
     aligned_lines = align_code_comments(raw_lines, max_chars=CODE_MAX_CHARS, base_col=COMMENT_ALIGN_BASE_COL)
 
-    return_types = {"static uint", "static void", "void", "static struct buf *", "static struct buf*"}
     for idx, raw_line in enumerate(aligned_lines):
         p_el = OxmlElement("w:p")
         tc.append(p_el)
@@ -331,6 +341,10 @@ def make_code_box(doc: Document, table_template_elem, code_text: str, allow_spli
             fmt.line_spacing = 1
             fmt.keep_together = True
             fmt.keep_with_next = False
+            pPr = p_el.find(qn("w:pPr"))
+            if pPr is not None:
+                for kn in list(pPr.findall(qn("w:keepNext"))):
+                    pPr.remove(kn)
             r = p.add_run("")
             set_run_font(r, "Consolas", size_pt=11.0, bold=False)
             continue
@@ -344,18 +358,11 @@ def make_code_box(doc: Document, table_template_elem, code_text: str, allow_spli
         fmt.space_after = Pt(0)
         fmt.line_spacing = 1
         fmt.keep_together = True
-        
-        # 仅前两行或特殊签名行与下一行绑定，避免整表被推下页
-        stripped_cur = raw_line.strip()
-        prev_stripped = aligned_lines[idx - 1].strip() if idx > 0 else ""
-        next_stripped = aligned_lines[idx + 1].strip() if idx + 1 < len(aligned_lines) else ""
-        keep_line = (
-            idx in (0, 1)
-            or stripped_cur in return_types
-            or prev_stripped in return_types
-            or next_stripped == "{"
-        ) and (idx < len(aligned_lines) - 1)
-        fmt.keep_with_next = keep_line
+        fmt.keep_with_next = False
+        pPr = p_el.find(qn("w:pPr"))
+        if pPr is not None:
+            for kn in list(pPr.findall(qn("w:keepNext"))):
+                pPr.remove(kn)
         p.alignment = WD_ALIGN_PARAGRAPH.LEFT
 
         # 单行容量法则：<= 68 字符绝对不进行折行；只有真实超出 68 字符时才折行
@@ -377,6 +384,8 @@ def make_code_box(doc: Document, table_template_elem, code_text: str, allow_spli
 
         r = p.add_run(display)
         set_run_font(r, "Consolas", size_pt=11.0, bold=False)
+        if comment_color and raw_line.lstrip().startswith("//"):
+            r.font.color.rgb = RGBColor.from_string(comment_color)
 
     return tbl_el
 
@@ -478,3 +487,327 @@ def export_formats_via_word(docx_path: str, doc_path: str = None, pdf_path: str 
         d.Close(0)
     finally:
         w.Quit()
+
+
+_LEGACY_COMPAT_TAGS = {
+    "doNotBreakWrappedTables",
+    "useWord2002TableStyleRules",
+    "doNotBreakConstrainedForcedTable",
+    "uiCompat97To2003",
+}
+_WORD_2013_COMPAT_URI = "http://schemas.microsoft.com/office/word/2013/wordml"
+
+
+def _rewrite_docx_zip(docx_path: str, transform_fn):
+    """安全原地重写 .docx 压缩包内容。"""
+    docx_path = str(docx_path)
+    parent_dir = os.path.dirname(os.path.abspath(docx_path))
+    fd, tmp_path = tempfile.mkstemp(suffix=".docx", dir=parent_dir)
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(docx_path, "r") as zin, zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                res = transform_fn(item.filename, data)
+                if res is None:
+                    continue
+                zout.writestr(item, res)
+        os.replace(tmp_path, docx_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+
+def upgrade_compatibility_settings(docx_path: str):
+    """将 word/settings.xml 中的兼容模式设为 15，并清理阻碍跨页表格折行的遗留兼容标志。"""
+    w_compat = f"{{{W_NS}}}compat"
+    w_compat_setting = f"{{{W_NS}}}compatSetting"
+    w_name = f"{{{W_NS}}}name"
+    w_uri = f"{{{W_NS}}}uri"
+    w_val = f"{{{W_NS}}}val"
+
+    def transform(filename, data):
+        if filename != "word/settings.xml":
+            return data
+        root = etree.fromstring(data)
+        compat = root.find(w_compat)
+        if compat is None:
+            compat = etree.SubElement(root, w_compat)
+
+        for child in list(compat):
+            local = etree.QName(child).localname
+            if local in _LEGACY_COMPAT_TAGS:
+                compat.remove(child)
+
+        mode_el = None
+        for cs in compat.findall(w_compat_setting):
+            if cs.get(w_name) == "compatibilityMode":
+                mode_el = cs
+                break
+        if mode_el is None:
+            mode_el = etree.SubElement(compat, w_compat_setting)
+            mode_el.set(w_name, "compatibilityMode")
+            mode_el.set(w_uri, _WORD_2013_COMPAT_URI)
+        mode_el.set(w_val, "15")
+        return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+
+    _rewrite_docx_zip(docx_path, transform)
+
+
+def strip_comments_from_xml(root):
+    """从 Word XML 根节点移除批注范围标记、批注引用及残留空运行节点。"""
+    parent_map = {child: parent for parent in root.iter() for child in parent}
+    marker_tags = {
+        f"{{{W_NS}}}commentRangeStart",
+        f"{{{W_NS}}}commentRangeEnd",
+    }
+    ref_tag = f"{{{W_NS}}}commentReference"
+    r_tag = f"{{{W_NS}}}r"
+    rpr_tag = f"{{{W_NS}}}rPr"
+
+    affected_runs = set()
+    for el in list(root.iter()):
+        if el.tag in marker_tags:
+            parent = parent_map.get(el)
+            if parent is not None:
+                parent.remove(el)
+        elif el.tag == ref_tag:
+            parent = parent_map.get(el)
+            if parent is not None:
+                parent.remove(el)
+                if parent.tag == r_tag:
+                    affected_runs.add(parent)
+
+    for run_el in affected_runs:
+        remaining = [c for c in list(run_el) if c.tag != rpr_tag]
+        if not remaining:
+            parent = parent_map.get(run_el)
+            if parent is not None and run_el in list(parent):
+                parent.remove(run_el)
+
+
+def strip_comments_from_docx(docx_path: str):
+    """清理 .docx 中的全部批注标记、批注 XML 部件及关联声明。"""
+    def transform(filename, data):
+        lower = filename.lower()
+        if lower.startswith("word/comments") and lower.endswith(".xml"):
+            return None
+        if filename == "word/document.xml":
+            root = etree.fromstring(data)
+            strip_comments_from_xml(root)
+            return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        if filename == "[Content_Types].xml":
+            root = etree.fromstring(data)
+            for child in list(root):
+                part = child.get("PartName", "")
+                if part.lower().startswith("/word/comments"):
+                    root.remove(child)
+            return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        if filename == "word/_rels/document.xml.rels":
+            root = etree.fromstring(data)
+            for child in list(root):
+                target = child.get("Target", "")
+                rel_type = child.get("Type", "")
+                if "comments" in target.lower() or "comments" in rel_type.lower():
+                    root.remove(child)
+            return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        return data
+
+    _rewrite_docx_zip(docx_path, transform)
+
+
+def _make_omath_run(text: str, size_pt: float = 11.0, force_plain: bool = False):
+    half_pts = int(round(size_pt * 2))
+    is_single_var = (not force_plain) and bool(re.fullmatch(r"[A-Za-z]", text))
+
+    r = OxmlElement("m:r")
+    m_rPr = OxmlElement("m:rPr")
+    if not is_single_var:
+        sty = OxmlElement("m:sty")
+        sty.set(qn("m:val"), "p")
+        m_rPr.append(sty)
+    r.append(m_rPr)
+
+    w_rPr = OxmlElement("w:rPr")
+    rFonts = OxmlElement("w:rFonts")
+    rFonts.set(qn("w:ascii"), "Cambria Math")
+    rFonts.set(qn("w:hAnsi"), "Cambria Math")
+    rFonts.set(qn("w:eastAsia"), "宋体")
+    rFonts.set(qn("w:cs"), "Cambria Math")
+    w_rPr.append(rFonts)
+
+    for tag_name in ("w:sz", "w:szCs"):
+        sz = OxmlElement(tag_name)
+        sz.set(qn("w:val"), str(half_pts))
+        w_rPr.append(sz)
+    r.append(w_rPr)
+
+    t = OxmlElement("m:t")
+    t.set(qn("xml:space"), "preserve")
+    t.text = text
+    r.append(t)
+    return r
+
+
+def _read_braced_group(expr: str, pos: int):
+    while pos < len(expr) and expr[pos].isspace():
+        pos += 1
+    if pos >= len(expr) or expr[pos] != "{":
+        return "", pos
+    depth = 0
+    start = pos + 1
+    i = pos
+    while i < len(expr):
+        if expr[i] == "{":
+            depth += 1
+        elif expr[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return expr[start:i], i + 1
+        i += 1
+    return expr[start:], len(expr)
+
+
+def _build_omath_nodes(expr: str, size_pt: float = 11.0):
+    nodes = []
+    pos = 0
+    n = len(expr)
+    while pos < n:
+        if expr.startswith(r"\frac", pos):
+            pos += 5
+            num_str, pos = _read_braced_group(expr, pos)
+            den_str, pos = _read_braced_group(expr, pos)
+            f_el = OxmlElement("m:f")
+            num_el = OxmlElement("m:num")
+            for child in _build_omath_nodes(num_str, size_pt=size_pt):
+                num_el.append(child)
+            den_el = OxmlElement("m:den")
+            for child in _build_omath_nodes(den_str, size_pt=size_pt):
+                den_el.append(child)
+            f_el.append(num_el)
+            f_el.append(den_el)
+            nodes.append(f_el)
+        elif expr.startswith(r"\text", pos):
+            pos += 5
+            txt_str, pos = _read_braced_group(expr, pos)
+            if txt_str:
+                nodes.append(_make_omath_run(txt_str, size_pt=size_pt, force_plain=True))
+        elif expr.startswith(r"\times", pos):
+            pos += 6
+            nodes.append(_make_omath_run("×", size_pt=size_pt, force_plain=True))
+        elif expr.startswith(r"\approx", pos):
+            pos += 7
+            nodes.append(_make_omath_run("≈", size_pt=size_pt, force_plain=True))
+        elif expr.startswith(r"\%", pos):
+            pos += 2
+            nodes.append(_make_omath_run("%", size_pt=size_pt, force_plain=True))
+        else:
+            next_cmd = expr.find("\\", pos)
+            chunk = expr[pos:] if next_cmd == -1 else expr[pos:next_cmd]
+            if not chunk and next_cmd == pos:
+                chunk = expr[pos]
+                pos += 1
+            else:
+                pos = n if next_cmd == -1 else next_cmd
+            tokens = re.findall(r"[A-Za-z_]+|\d+|->|[∈≤≥≠=+\-*/(),\[\]<>&|]|\s+|.", chunk)
+            for tok in tokens:
+                if tok:
+                    nodes.append(_make_omath_run(tok, size_pt=size_pt))
+    return nodes
+
+
+def build_display_omath_para(expr: str, size_pt: float = 11.0):
+    """构建居中展示型公式段落 (<m:oMathPara><m:oMath>)，支持分式、乘号、约等号、百分号与文本块。"""
+    p_el = parse_xml(f'<w:p {nsdecls("w", "m")}/>')
+    pPr = OxmlElement("w:pPr")
+    jc = OxmlElement("w:jc")
+    jc.set(qn("w:val"), "center")
+    pPr.append(jc)
+    p_el.append(pPr)
+
+    omath_para = OxmlElement("m:oMathPara")
+    omath = OxmlElement("m:oMath")
+    for node in _build_omath_nodes(expr, size_pt=size_pt):
+        omath.append(node)
+    omath_para.append(omath)
+    p_el.append(omath_para)
+    return p_el
+
+
+_UNIT_BIND_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(\d+(?:\.\d+)?)[ \t\u00A0]+(KiB|MiB|kHz|MHz|GHz|ticks|KB|MB|GB|ms|us|ns|Hz|B|s)(?![A-Za-z0-9_])"
+)
+
+
+def bind_numeric_units(text: str) -> str:
+    """使用不换行空格 (U+00A0) 绑定数值与紧随其后的计量单位，防止行末孤立折行。"""
+    return _UNIT_BIND_RE.sub("\\1\u00A0\\2", text)
+
+
+def build_data_table(doc: Document, sectPr, rows, width_dxa: int = BOX_BENCHMARK_WIDTH_DXA, size_pt: float = 9.5):
+    """构建 8523 dxa 居中透明数据表，支持 <br> 单元格换行、表头重复、行内防拆与小表紧邻粘连。"""
+    tbl_el = OxmlElement("w:tbl")
+    tblPr = OxmlElement("w:tblPr")
+    tbl_el.append(tblPr)
+
+    tblW = OxmlElement("w:tblW")
+    tblW.set(qn("w:w"), str(width_dxa))
+    tblW.set(qn("w:type"), "dxa")
+    tblPr.append(tblW)
+
+    jc = OxmlElement("w:jc")
+    jc.set(qn("w:val"), "center")
+    tblPr.append(jc)
+
+    apply_table_borders_and_margins(tbl_el, border_color=BORDER_COLOR_HEX)
+
+    n_rows = len(rows)
+    n_cols = len(rows[0]) if rows else 0
+    col_widths = []
+    if n_cols > 0:
+        base_w = width_dxa // n_cols
+        col_widths = [base_w] * n_cols
+        col_widths[-1] += width_dxa - sum(col_widths)
+
+    tblGrid = OxmlElement("w:tblGrid")
+    for cw in col_widths:
+        gridCol = OxmlElement("w:gridCol")
+        gridCol.set(qn("w:w"), str(cw))
+        tblGrid.append(gridCol)
+    tbl_el.append(tblGrid)
+
+    for r_idx, row_data in enumerate(rows):
+        tr = OxmlElement("w:tr")
+        trPr = OxmlElement("w:trPr")
+        trPr.append(OxmlElement("w:cantSplit"))
+        if r_idx == 0:
+            trPr.append(OxmlElement("w:tblHeader"))
+        tr.append(trPr)
+
+        for c_idx, cell_val in enumerate(row_data):
+            tc = OxmlElement("w:tc")
+            tcPr = OxmlElement("w:tcPr")
+            tcW = OxmlElement("w:tcW")
+            cw = col_widths[c_idx] if c_idx < len(col_widths) else width_dxa
+            tcW.set(qn("w:w"), str(cw))
+            tcW.set(qn("w:type"), "dxa")
+            tcPr.append(tcW)
+            tc.append(tcPr)
+
+            lines = re.split(r"<br\s*/?>|\n", str(cell_val))
+            for line_text in lines:
+                p_el = OxmlElement("w:p")
+                tc.append(p_el)
+                p = Paragraph(p_el, doc._body)
+                fmt = p.paragraph_format
+                fmt.space_before = Pt(0)
+                fmt.space_after = Pt(0)
+                fmt.line_spacing = 1.15
+                if n_rows <= 4 and r_idx < n_rows - 1:
+                    fmt.keep_with_next = True
+                append_rich_text(p, line_text, size_pt=size_pt, bold=(r_idx == 0))
+            tr.append(tc)
+        tbl_el.append(tr)
+
+    return tbl_el

@@ -13,6 +13,21 @@ from scan_syntax import scan_syntax
 from scan_redundancy import scan_redundancy, CODE_PRESENTATION_CATEGORY
 from scan_visuals import scan_visuals
 from doc_parser import load_document_items
+from extract_comments import extract_comments_and_revisions
+from check_layout import check_word_layout
+from word_layout_engine import (
+    make_code_box,
+    upgrade_compatibility_settings,
+    strip_comments_from_xml,
+    strip_comments_from_docx,
+    build_display_omath_para,
+    bind_numeric_units,
+    build_data_table,
+)
+from docx import Document
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Pt
 from xml.etree import ElementTree as ET
 
 
@@ -207,6 +222,204 @@ class WordingReviewTests(unittest.TestCase):
             result = subprocess.run(args, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(first, result.stdout.decode('utf-8'))
+
+    def test_backtick_reading_length_consistency(self):
+        self.assertEqual(
+            reading_length('读取 `2048` B `worker` 数据'),
+            reading_length('读取 2048 B worker 数据'),
+        )
+        self.assertEqual(reading_length('读取 `2048` B `worker` 数据'), 7)
+        self.assertEqual(reading_length('调用 `my_func()` 读取 `buf->data`。'), 4)
+
+    def test_syntax_new_words_and_patterns(self):
+        samples = [
+            ('P1', '该接口遵守契约并原地缩容句柄。', 'p'),
+            ('P2', '该模块承担核心调度任务，负责数据转发工作。', 'p'),
+            ('P3', '在遍历链表时，由内核释放节点。', 'p'),
+            ('P4', '函数随后递减被覆盖者的 nlink。', 'p'),
+            ('P5', '在此之后，系统重新调度。', 'p'),
+        ]
+        res = scan_syntax(samples)
+        cats = [cat for _, cat, _, _ in res['word_and_syntax_hits']]
+        self.assertIn('第 11 类：AI 过拟合词汇', cats)
+        self.assertTrue(any('人类职责动词' in c for c in cats))
+        self.assertTrue(any('介词短语悬垂' in c for c in cats))
+        self.assertTrue(any('不及物动词误带宾语' in c for c in cats))
+        self.assertTrue(any('指代模糊' in c for c in cats))
+
+    def test_syntax_adjacent_subject_repeats_and_templated_openers(self):
+        items = [
+            ('P1', '1.1 功能实现', 'p'),
+            ('P2', '随后，函数计算偏移量，若条件不满足，函数打开日志。', 'p'),
+            ('P3', '函数先校验输入。任一条件不满足时，函数直接返回。', 'p'),
+            ('P4', '此外，该函数调用 `foo()` 后，函数名保持不变。', 'p'),
+            ('P5', '针对这一问题，方案一采用缓存机制。', 'p'),
+            ('P6', '针对这一问题，方案二采用预取策略。', 'p'),
+            ('P7', '针对这一问题，方案三采用批量写回。', 'p'),
+        ]
+        res = scan_syntax(items)
+        adj_locs = [loc for loc, _, _ in res['adjacent_subject_repeats']]
+        self.assertEqual(adj_locs, ['P2', 'P3'])
+        self.assertEqual(len(res['templated_openers']), 1)
+        self.assertEqual(res['templated_openers'][0][0], 'P5')
+        self.assertEqual(res['templated_openers'][0][1], 'P7')
+
+    def test_redundancy_meta_writing_patterns(self):
+        items = [
+            ('P1', '本报告对应内核实验，本节主要介绍页表机制，已完成全部手动验证。', 'p'),
+        ]
+        res = scan_redundancy(items)
+        hits = [h[2] for h in res['pattern_hits']]
+        self.assertTrue(any('本报告对应' in h for h in hits))
+        self.assertTrue(any('本节主要介绍' in h for h in hits))
+        self.assertTrue(any('已完成全部手动验证' in h for h in hits))
+
+    def test_extract_comments_and_revisions(self):
+        w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+        doc_xml = (
+            f'<w:document xmlns:w="{w}"><w:body>'
+            f'<w:p><w:r><w:t>前文</w:t></w:r>'
+            f'<w:commentRangeStart w:id="0"/>'
+            f'<w:r><w:t>原地</w:t></w:r>'
+            f'<w:commentRangeEnd w:id="0"/>'
+            f'<w:r><w:commentReference w:id="0"/></w:r>'
+            f'<w:r><w:t>修改。</w:t></w:r>'
+            f'<w:ins w:id="1" w:author="审阅者" w:date="2026-12-09T10:00:00Z">'
+            f'<w:r><w:t>补充说明</w:t></w:r></w:ins>'
+            f'<w:del w:id="2" w:author="审阅者" w:date="2026-12-09T10:01:00Z">'
+            f'<w:r><w:delText>冗余词</w:delText></w:r></w:del>'
+            f'</w:p></w:body></w:document>'
+        )
+        comments_xml = (
+            f'<w:comments xmlns:w="{w}">'
+            f'<w:comment w:id="0" w:author="Reviewer" w:date="2026-12-09T09:00:00Z">'
+            f'<w:p><w:r><w:t>请替换“原地”</w:t></w:r></w:p>'
+            f'</w:comment></w:comments>'
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            docx_path = temp / 'annotated.docx'
+            out_md = temp / 'comments.md'
+            with zipfile.ZipFile(docx_path, 'w') as z:
+                z.writestr('word/document.xml', doc_xml)
+                z.writestr('word/comments.xml', comments_xml)
+
+            data = extract_comments_and_revisions(str(docx_path))
+            self.assertEqual(len(data['comments']), 1)
+            self.assertIn('前文[[原地]]修改。', data['comments'][0]['anchors'][0][1])
+            self.assertEqual(data['insertions'][0]['text'], '补充说明')
+            self.assertEqual(data['deletions'][0]['text'], '冗余词')
+
+            res = subprocess.run(
+                [sys.executable, str(ROOT / 'scripts/extract_comments.py'),
+                 str(docx_path), '--output', str(out_md)],
+                capture_output=True, encoding='utf-8',
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            md_text = out_md.read_text(encoding='utf-8')
+            self.assertIn('请替换“原地”', md_text)
+            self.assertIn('[[原地]]', md_text)
+
+    def test_word_layout_engine_utilities(self):
+        doc = Document()
+        tmpl = OxmlElement('w:tbl')
+        tr = OxmlElement('w:tr')
+        tc = OxmlElement('w:tc')
+        tr.append(tc)
+        tmpl.append(tr)
+
+        code_tbl = make_code_box(doc, tmpl, '// full comment\nint x = 1; // tail\n')
+        self.assertEqual(code_tbl.findall('.//' + qn('w:keepNext')), [])
+        first_p = code_tbl.find('.//' + qn('w:tc') + '/' + qn('w:p'))
+        color_el = first_p.find('.//' + qn('w:color'))
+        self.assertIsNotNone(color_el)
+        self.assertEqual(color_el.get(qn('w:val')), '595959')
+
+        omath_p = build_display_omath_para(r'\frac{a \times b}{c} \approx 50\% \text{ hit}')
+        self.assertIsNotNone(omath_p.find('.//{http://schemas.openxmlformats.org/officeDocument/2006/math}oMathPara'))
+        self.assertIsNotNone(omath_p.find('.//{http://schemas.openxmlformats.org/officeDocument/2006/math}f'))
+
+        self.assertEqual(bind_numeric_units('读取 2048 B 耗时 15 ms，带宽 2.5 GB/s'),
+                         '读取 2048\u00A0B 耗时 15\u00A0ms，带宽 2.5\u00A0GB/s')
+
+        data_tbl = build_data_table(doc, None, [['项目', '值'], ['A<br>B', '10']])
+        self.assertIsNotNone(data_tbl.find('.//' + qn('w:tblHeader')))
+        self.assertEqual(len(data_tbl.findall('.//' + qn('w:cantSplit'))), 2)
+        row0_p = data_tbl.findall('.//' + qn('w:tr'))[0].find('.//' + qn('w:p'))
+        self.assertIsNotNone(row0_p.find('.//' + qn('w:keepNext')))
+        row1_p = data_tbl.findall('.//' + qn('w:tr'))[1].find('.//' + qn('w:p'))
+        self.assertIsNone(row1_p.find('.//' + qn('w:keepNext')))
+
+        with tempfile.TemporaryDirectory() as temp:
+            docx_path = Path(temp) / 'compat_and_comments.docx'
+            doc.save(docx_path)
+            w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+            settings_xml = (
+                f'<w:settings xmlns:w="{w}"><w:compat>'
+                f'<w:doNotBreakWrappedTables/>'
+                f'<w:useWord2002TableStyleRules/>'
+                f'<w:compatSetting w:name="compatibilityMode" '
+                f'w:uri="http://schemas.microsoft.com/office/word/2013/wordml" w:val="12"/>'
+                f'</w:compat></w:settings>'
+            )
+            doc_xml = (
+                f'<w:document xmlns:w="{w}"><w:body>'
+                f'<w:p><w:commentRangeStart w:id="0"/><w:r><w:t>正文</w:t></w:r>'
+                f'<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>'
+                f'</w:body></w:document>'
+            )
+            with zipfile.ZipFile(docx_path, 'w') as z:
+                z.writestr('word/settings.xml', settings_xml)
+                z.writestr('word/document.xml', doc_xml)
+                z.writestr('word/comments.xml', f'<w:comments xmlns:w="{w}"/>')
+                z.writestr('[Content_Types].xml',
+                           '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                           '<Override PartName="/word/comments.xml" ContentType="x"/></Types>')
+                z.writestr('word/_rels/document.xml.rels',
+                           '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                           '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>')
+
+            upgrade_compatibility_settings(str(docx_path))
+            strip_comments_from_docx(str(docx_path))
+
+            with zipfile.ZipFile(docx_path, 'r') as z:
+                self.assertNotIn('word/comments.xml', z.namelist())
+                new_settings = z.read('word/settings.xml').decode('utf-8')
+                self.assertIn('w:val="15"', new_settings)
+                self.assertNotIn('doNotBreakWrappedTables', new_settings)
+                new_doc = z.read('word/document.xml').decode('utf-8')
+                self.assertNotIn('commentRangeStart', new_doc)
+                self.assertNotIn('commentReference', new_doc)
+
+    def test_check_layout_new_checks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            docx_path = Path(temp) / 'layout_checks.docx'
+            doc = Document()
+            p1 = doc.add_paragraph()
+            r1 = p1.add_run('价格 $100 或命令 $ make 正常，但公式 $x = y + 1$ 属于未渲染泄露。')
+            r1.font.name = 'Times New Roman'
+
+            p2 = doc.add_paragraph()
+            r2a = p2.add_run('这里使用 ')
+            r2a.font.name = 'Times New Roman'
+            r2b = p2.add_run('checksum')
+            r2b.font.name = 'Consolas'
+            r2c = p2.add_run(' 与 ')
+            r2c.font.name = 'Times New Roman'
+            r2d = p2.add_run('checksum')
+            r2d.font.name = 'Times New Roman'
+
+            doc.save(docx_path)
+            import io
+            from contextlib import redirect_stdout
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                ok = check_word_layout(str(docx_path))
+            out = buf.getvalue()
+            self.assertFalse(ok)
+            self.assertIn('$x = y + 1$', out)
+            self.assertNotIn('$100', out)
+            self.assertIn("英文单词 'checksum'", out)
 
 
 if __name__ == '__main__':

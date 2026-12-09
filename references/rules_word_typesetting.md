@@ -1,4 +1,4 @@
-# Word 实验报告排版规范（可选插件）
+# Word 排版规范（可选插件）
 
 用户确认启用后，在六道审核工序完成、内容定稿时执行。
 
@@ -13,7 +13,7 @@
 | **代码单行容量** | Consolas 11pt 下安全容量为 $68$ 字符 | 长度 $\le 68$ 字符的代码行严禁非必要折行 |
 | **代码跨行缩进** | 软换行符（`\x0b`）+ 挂起缩进（Hanging Indent） | 逻辑单行跨行折行时，续行对齐在首行括号或层级内侧 |
 | **行尾注释对齐** | 同一代码块内自适应列垂直对齐 | 以块内最长代码自适应确定基准列，双斜杠 `//` 竖直方向严格对齐 |
-| **独立长注释** | 整行 `//` 注释行 | 顶格或跟随作用域缩进，严禁向右列对齐推移 |
+| **独立长注释** | 整行 `//` 注释行 | 顶格或跟随作用域缩进，使用 `#595959` 浅灰显示，严禁向右列对齐推移 |
 | **空行控制** | 代码框上不空下空；数据表与插图上下皆空 | 隔离空行统一为 $11\text{ pt}$ 独立空段落（Spacer） |
 | **中西文字体** | 中文宋体；代码 Consolas 11pt；英文字符/数字/硬件缩写 Times New Roman 11pt | 严禁将 GPU、CPU、RAM 等通用缩写设为 Consolas |
 | **数学公式** | Word 原生 OMML 矢量对象（`m:oMath`） | 单字母变量斜体，数字及多字母符号直立体 |
@@ -26,4 +26,9 @@
 - [代码与注释](typesetting_code_blocks.md)：跨页、折行、缩进及注释对齐。
 - [字体与公式](typesetting_fonts_math.md)：字体映射及 OMML。
 - [排版样例](typesetting_self_referential_case.md)：版面预览与代码样例。
-- [排版引擎](../scripts/word_layout_engine.py)及[排版检查](../scripts/check_layout.py)。
+- [Word 排版引擎](../scripts/word_layout_engine.py)及[排版检查脚本](../scripts/check_layout.py)。
+
+## 交付核验
+
+1. **静态复检**：对最终 `.docx` 运行[正文扫描脚本](../scripts/check_prose.py)（`--stage syntax --check`）与[排版检查脚本](../scripts/check_layout.py)。
+2. **成图核验**：通过 Word 导出 PDF 并渲染逐页 PNG，查看封面、代码跨页、图表与公式显示是否正常。
