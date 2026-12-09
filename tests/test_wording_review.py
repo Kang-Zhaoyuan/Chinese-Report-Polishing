@@ -359,8 +359,8 @@ class WordingReviewTests(unittest.TestCase):
                 f'<w:doNotBreakWrappedTables/>'
                 f'<w:useWord2002TableStyleRules/>'
                 f'<w:compatSetting w:name="compatibilityMode" '
-                f'w:uri="http://schemas.microsoft.com/office/word/2013/wordml" w:val="12"/>'
-                f'</w:compat></w:settings>'
+                f'w:uri="http://schemas.microsoft.com/office/word" w:val="11"/>'
+                f'</w:compat><w:uiCompat97To2003/></w:settings>'
             )
             doc_xml = (
                 f'<w:document xmlns:w="{w}"><w:body>'
@@ -387,6 +387,7 @@ class WordingReviewTests(unittest.TestCase):
                 new_settings = z.read('word/settings.xml').decode('utf-8')
                 self.assertIn('w:val="15"', new_settings)
                 self.assertNotIn('doNotBreakWrappedTables', new_settings)
+                self.assertNotIn('uiCompat97To2003', new_settings)
                 new_doc = z.read('word/document.xml').decode('utf-8')
                 self.assertNotIn('commentRangeStart', new_doc)
                 self.assertNotIn('commentReference', new_doc)
@@ -420,6 +421,24 @@ class WordingReviewTests(unittest.TestCase):
             self.assertIn('$x = y + 1$', out)
             self.assertNotIn('$100', out)
             self.assertIn("英文单词 'checksum'", out)
+
+            fail_cli = subprocess.run(
+                [sys.executable, str(ROOT / 'scripts/check_layout.py'), str(docx_path)],
+                capture_output=True, encoding='utf-8',
+            )
+            self.assertEqual(fail_cli.returncode, 1)
+
+            pass_docx = Path(temp) / 'layout_pass.docx'
+            pdoc = Document()
+            pr = pdoc.add_paragraph()
+            rr = pr.add_run('正常段落内容。')
+            rr.font.name = 'Times New Roman'
+            pdoc.save(pass_docx)
+            pass_cli = subprocess.run(
+                [sys.executable, str(ROOT / 'scripts/check_layout.py'), str(pass_docx)],
+                capture_output=True, encoding='utf-8',
+            )
+            self.assertEqual(pass_cli.returncode, 0, pass_cli.stdout)
 
 
 if __name__ == '__main__':

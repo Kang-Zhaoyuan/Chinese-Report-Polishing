@@ -8,7 +8,7 @@ Word 紧凑排版工程引擎 (Word Layout Engine)
 3. 核心大章节另起新页（Page Break Before）强制硬约束
 4. 代码框单行容量极限（68 字符法则，严禁非必要过早折行）
 5. VS Code Beautifier 风格行尾注释垂直列对齐与单行长注释顶格分工
-6. 1x1 代码框流式跨页（绝不设置 cantSplit，仅首行防悬挂）
+6. 1x1 代码框流式跨页（不设置 cantSplit，单元格内不设 keepNext，配合 compatibilityMode="15" 平滑跨页）
 7. 空行三态法则（代码框上不空下空、数据表与图表上下皆空）
 8. 双轨西文字体 (Consolas / Times New Roman) 与宋体混排
 9. Word 原生公式 (OMML m:oMath) 自动分词与注入
@@ -476,16 +476,19 @@ def make_spacer(doc: Document, base_p_elem):
 def export_formats_via_word(docx_path: str, doc_path: str = None, pdf_path: str = None):
     """通过 Word COM 导出无损 .doc 与 .pdf。"""
     import win32com.client as win32
-    w = win32.gencache.EnsureDispatch('Word.Application')
+    w = win32.DispatchEx('Word.Application')
     w.Visible = False
+    w.DisplayAlerts = 0
+    d = None
     try:
-        d = w.Documents.Open(os.path.abspath(docx_path))
+        d = w.Documents.Open(os.path.abspath(docx_path), ReadOnly=True)
         if doc_path:
             d.SaveAs2(os.path.abspath(doc_path), 0)
         if pdf_path:
             d.ExportAsFixedFormat(os.path.abspath(pdf_path), 17)
-        d.Close(0)
     finally:
+        if d is not None:
+            d.Close(False)
         w.Quit()
 
 
@@ -495,7 +498,7 @@ _LEGACY_COMPAT_TAGS = {
     "doNotBreakConstrainedForcedTable",
     "uiCompat97To2003",
 }
-_WORD_2013_COMPAT_URI = "http://schemas.microsoft.com/office/word/2013/wordml"
+_WORD_2013_COMPAT_URI = "http://schemas.microsoft.com/office/word"
 
 
 def _rewrite_docx_zip(docx_path: str, transform_fn):
@@ -534,6 +537,11 @@ def upgrade_compatibility_settings(docx_path: str):
         compat = root.find(w_compat)
         if compat is None:
             compat = etree.SubElement(root, w_compat)
+
+        for child in list(root):
+            local = etree.QName(child).localname
+            if local in _LEGACY_COMPAT_TAGS:
+                root.remove(child)
 
         for child in list(compat):
             local = etree.QName(child).localname
@@ -699,6 +707,18 @@ def _build_omath_nodes(expr: str, size_pt: float = 11.0):
         elif expr.startswith(r"\approx", pos):
             pos += 7
             nodes.append(_make_omath_run("≈", size_pt=size_pt, force_plain=True))
+        elif expr.startswith(r"\Delta", pos):
+            pos += 6
+            nodes.append(_make_omath_run("Δ", size_pt=size_pt, force_plain=True))
+        elif expr.startswith(r"\le", pos):
+            pos += 3
+            nodes.append(_make_omath_run("≤", size_pt=size_pt, force_plain=True))
+        elif expr.startswith(r"\ge", pos):
+            pos += 3
+            nodes.append(_make_omath_run("≥", size_pt=size_pt, force_plain=True))
+        elif expr.startswith(r"\neq", pos):
+            pos += 4
+            nodes.append(_make_omath_run("≠", size_pt=size_pt, force_plain=True))
         elif expr.startswith(r"\%", pos):
             pos += 2
             nodes.append(_make_omath_run("%", size_pt=size_pt, force_plain=True))

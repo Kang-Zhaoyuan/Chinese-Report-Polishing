@@ -313,4 +313,4 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("用法: python check_layout.py <path_to_docx>")
         sys.exit(1)
-    check_word_layout(sys.argv[1])
+    sys.exit(0 if check_word_layout(sys.argv[1]) else 1)
